@@ -1,0 +1,72 @@
+name: PR checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: pr-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CI: true
+  BASE_URL: ${{ vars.BASE_URL || 'https://www.saucedemo.com' }}
+  TEST_ENV: ${{ vars.TEST_ENV || 'staging' }}
+  STANDARD_USER: ${{ secrets.STANDARD_USER }}
+  STANDARD_PASSWORD: ${{ secrets.STANDARD_PASSWORD }}
+  LOCKED_USER: ${{ secrets.LOCKED_USER }}
+  LOCKED_PASSWORD: ${{ secrets.LOCKED_PASSWORD }}
+  PROBLEM_USER: ${{ secrets.PROBLEM_USER }}
+  PROBLEM_PASSWORD: ${{ secrets.PROBLEM_PASSWORD }}
+  PERFORMANCE_USER: ${{ secrets.PERFORMANCE_USER }}
+  PERFORMANCE_PASSWORD: ${{ secrets.PERFORMANCE_PASSWORD }}
+
+jobs:
+  static:
+    name: Lint & typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+
+  smoke:
+    name: Smoke (chromium)
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run @smoke
+        run: npx playwright test --grep @smoke
+        env:
+          BROWSERS: chromium
+      - name: Job summary
+        if: always()
+        run: node scripts/report-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-report
+          path: playwright-report/
+          retention-days: 14
+      - name: Upload traces, screenshots, videos
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-test-results
+          path: test-results/
+          retention-days: 7

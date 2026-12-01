@@ -1,0 +1,80 @@
+name: Nightly regression
+
+on:
+  schedule:
+    - cron: '0 1 * * *' # 01:00 UTC daily
+  workflow_dispatch:
+
+env:
+  CI: true
+  BASE_URL: ${{ vars.BASE_URL || 'https://www.saucedemo.com' }}
+  TEST_ENV: ${{ vars.TEST_ENV || 'staging' }}
+  STANDARD_USER: ${{ secrets.STANDARD_USER }}
+  STANDARD_PASSWORD: ${{ secrets.STANDARD_PASSWORD }}
+  LOCKED_USER: ${{ secrets.LOCKED_USER }}
+  LOCKED_PASSWORD: ${{ secrets.LOCKED_PASSWORD }}
+  PROBLEM_USER: ${{ secrets.PROBLEM_USER }}
+  PROBLEM_PASSWORD: ${{ secrets.PROBLEM_PASSWORD }}
+  PERFORMANCE_USER: ${{ secrets.PERFORMANCE_USER }}
+  PERFORMANCE_PASSWORD: ${{ secrets.PERFORMANCE_PASSWORD }}
+
+jobs:
+  regression:
+    name: Shard ${{ matrix.shard }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - name: Install browsers
+        run: npx playwright install --with-deps chromium firefox webkit
+      - name: Run full regression (all browsers)
+        run: npx playwright test --shard=${{ matrix.shard }}/4
+        env:
+          PW_BLOB: '1'
+      - name: Upload blob report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blob-report-${{ matrix.shard }}
+          path: blob-report/
+          retention-days: 3
+      - name: Upload traces, screenshots, videos
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.shard }}
+          path: test-results/
+          retention-days: 7
+
+  merge-reports:
+    name: Merge reports
+    if: always()
+    needs: regression
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20, cache: npm }
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-blob-reports
+          pattern: blob-report-*
+          merge-multiple: true
+      - name: Merge into HTML + JSON
+        run: npx playwright merge-reports --config merge.config.ts ./all-blob-reports
+      - name: Job summary
+        run: node scripts/report-summary.mjs >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload merged HTML report
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-report
+          path: playwright-report/
+          retention-days: 30
